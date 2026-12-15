@@ -1,0 +1,17 @@
+# Built image: contains Wi-Fi credentials and the user's password hash. Never commit.
+*.img
+
+# Upstream sources and caches (fetched/rebuilt by the scripts)
+/u-boot/
+/rkbin/
+/rocknix/
+/rkdeveloptool/
+/cache/
+
+# Build outputs and logs
+*.bin
+*.log
+*.orig
+
+/screenshots/tap-*.png
+/screenshots/shot-*.png

@@ -1,0 +1,2 @@
+# Mainline drivers Debian's arm64 kernel doesn't build, needed by the Anbernic RG353 series.
+obj-m := hynitron_cstxxx.o adc-joystick.o industrialio-buffer-cb.o iio-mux.o pwm-vibra.o panel-sitronix-st7703.o

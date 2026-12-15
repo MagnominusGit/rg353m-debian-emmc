@@ -1,0 +1,169 @@
+diff --git a/arch/arm/mach-rockchip/spl-boot-order.c b/arch/arm/mach-rockchip/spl-boot-order.c
+index d2dd5e10..dfc2aab2 100644
+--- a/arch/arm/mach-rockchip/spl-boot-order.c
++++ b/arch/arm/mach-rockchip/spl-boot-order.c
+@@ -100,6 +100,20 @@ __weak const char *board_spl_was_booted_from(void)
+ 	return NULL;
+ }
+ 
++/**
++ * board_spl_boot_override() - let a board force one device to be tried first
++ *
++ * E.g. when a button is held at power-on. The device is tried before the
++ * normal u-boot,spl-boot-order list, which still follows as a fallback.
++ *
++ * Returns
++ *   NULL for the normal order, or an alias/OF path (e.g. "/mmc@fe310000")
++ */
++__weak const char *board_spl_boot_override(void)
++{
++	return NULL;
++}
++
+ void board_boot_order(u32 *spl_boot_list)
+ {
+ 	int idx = 0;
+@@ -130,6 +144,22 @@ void board_boot_order(u32 *spl_boot_list)
+ 		return;
+ 	}
+ 
++	int forced = -1;
++
++	conf = board_spl_boot_override();
++	if (conf) {
++		const char *alias = fdt_get_alias(blob, conf);
++
++		node = fdt_path_offset(blob, alias ? alias : conf);
++		boot_device = node < 0 ? -ENOENT :
++			      spl_node_to_boot_device(node);
++		if (boot_device >= 0) {
++			forced = boot_device;
++			spl_boot_list[idx++] = boot_device;
++		} else
++			debug("%s: board override %s unusable\n", __func__, conf);
++	}
++
+ 	for (elem = 0;
+ 	     (conf = fdt_stringlist_get(blob, chosen_node,
+ 					"u-boot,spl-boot-order", elem, NULL));
+@@ -163,6 +193,10 @@ void board_boot_order(u32 *spl_boot_list)
+ 			continue;
+ 		}
+ 
++		/* Skip a device the board override already put first */
++		if (boot_device == forced)
++			continue;
++
+ 		spl_boot_list[idx++] = boot_device;
+ 	}
+ 
+diff --git a/board/anbernic/rgxx3_rk3566/rgxx3-rk3566.c b/board/anbernic/rgxx3_rk3566/rgxx3-rk3566.c
+index d402374e..fbb7ccca 100644
+--- a/board/anbernic/rgxx3_rk3566/rgxx3-rk3566.c
++++ b/board/anbernic/rgxx3_rk3566/rgxx3-rk3566.c
+@@ -516,8 +516,58 @@ int set_gd_value(void)
+ 	return -ENODEV;
+ }
+ 
++/*
++ * FN ("MODE") button on the RG353M/P/V: an adc-keys button on SARADC
++ * channel 0. The 10-bit reading sits near 1023 (1.8V) when released and
++ * near 0 when pressed.
++ */
++#define RGXX3_FN_ADC_CHANNEL	0
++#define RGXX3_FN_PRESSED_BELOW	512
++#define RGXX3_EMMC_PATH		"/mmc@fe310000"
++#define RGXX3_EMMC_FIRST	"mmc0 mmc1 nvme scsi usb pxe dhcp spi"
++
++static bool rgxx3_has_fn_key(int board_id)
++{
++	return board_id == RG353M || board_id == RG353P || board_id == RG353V;
++}
++
++/* Returns 1 if FN is held, 0 if not, or a negative error. */
++static int rgxx3_fn_held(u32 *raw)
++{
++	int ret;
++
++	ret = adc_channel_single_shot("saradc@fe720000",
++				      RGXX3_FN_ADC_CHANNEL, raw);
++	if (ret)
++		return ret;
++
++	return *raw < RGXX3_FN_PRESSED_BELOW;
++}
++
++#if IS_ENABLED(CONFIG_XPL_BUILD)
++/*
++ * Holding FN at power-on makes SPL try to load U-Boot from the eMMC
++ * before the SD card. The normal order (SD card, then eMMC) still
++ * follows, so a missing or broken U-Boot on the eMMC falls back to SD.
++ * Any ADC error leaves the normal order untouched.
++ */
++const char *board_spl_boot_override(void)
++{
++	u32 raw;
++
++	if (!rgxx3_has_fn_key(rgxx3_read_board_id()))
++		return NULL;
++
++	if (rgxx3_fn_held(&raw) != 1)
++		return NULL;
++
++	return RGXX3_EMMC_PATH;
++}
++#endif
++
+ int rk_board_late_init(void)
+ {
++	const char *boot_device;
+ 	int ret;
+ 
+ 	ret = set_gd_value();
+@@ -541,6 +591,23 @@ int rk_board_late_init(void)
+ 		rg3xx_model_details[gd->board_type].board_name);
+ 	env_set("fdtfile", rg3xx_model_details[gd->board_type].fdtfile);
+ 
++	/* Record FN state (passed to Linux in /chosen, for checking). */
++	if (rgxx3_has_fn_key(gd->board_type)) {
++		u32 raw = 0;
++
++		ret = rgxx3_fn_held(&raw);
++		env_set("fn_held", ret == 1 ? "1" : "0");
++		env_set_ulong("fn_adc", raw);
++	}
++
++	/*
++	 * If SPL loaded us from the eMMC (FN held, or no U-Boot on the SD
++	 * card), boot the OS on the eMMC first instead of the SD card.
++	 */
++	boot_device = ofnode_read_chosen_string("u-boot,spl-boot-device");
++	if (boot_device && !strcmp(boot_device, RGXX3_EMMC_PATH))
++		env_set("boot_targets", RGXX3_EMMC_FIRST);
++
+ 	/*
+ 	 * Skip panel detection if not needed. Warn but don't fail for
+ 	 * errors in auto-detection of the panel.
+@@ -709,6 +776,22 @@ int ft_board_setup(void *blob, struct bd_info *bd)
+ 			printf("Unable to update vdd_cpu compat\n");
+ 	}
+ 
++	/* Expose the boot source and FN state to Linux for debugging. */
++	ret = fdt_find_or_add_subnode(blob, 0, "chosen");
++	if (ret >= 0) {
++		const char *val;
++
++		val = ofnode_read_chosen_string("u-boot,spl-boot-device");
++		if (val)
++			fdt_setprop_string(blob, ret, "u-boot,spl-boot-device", val);
++		val = env_get("fn_held");
++		if (val)
++			fdt_setprop_string(blob, ret, "u-boot,fn-held", val);
++		val = env_get("fn_adc");
++		if (val)
++			fdt_setprop_string(blob, ret, "u-boot,fn-adc", val);
++	}
++
+ 	return 0;
+ }
+ 
