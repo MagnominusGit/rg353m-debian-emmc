@@ -1,6 +1,6 @@
 #!/bin/bash
 # Fetch the exact upstream sources this project was built and tested with,
-# and apply our U-Boot patch. Run once before ./build.sh.
+# and apply our U-Boot patches. Run once before ./build.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -15,7 +15,7 @@ fetch_commit() {  # repo dir commit
 
 [ -d u-boot ] || {
   git clone -q --depth 1 --branch "$UBOOT_TAG" https://github.com/u-boot/u-boot.git u-boot
-  git -C u-boot apply ../patches/0001-rgxx3-hold-FN-to-boot-from-eMMC.patch
+  for p in patches/*.patch; do git -C u-boot apply "../$p"; done
 }
 [ -d rkbin ] || fetch_commit https://github.com/rockchip-linux/rkbin.git rkbin "$RKBIN_COMMIT"
 [ -d rkdeveloptool ] || fetch_commit https://github.com/rockchip-linux/rkdeveloptool.git rkdeveloptool "$RKDEVTOOL_COMMIT"

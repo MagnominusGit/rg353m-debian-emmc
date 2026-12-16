@@ -9,8 +9,8 @@ set -euo pipefail
 
 EMMC=/dev/mmcblk0
 EMMC_SECTORS=61071360          # measured via Linux and rkdeveloptool rfi
-UBOOT="$(dirname "$0")/../u-boot-rockchip-fn.bin"
-UBOOT_SHA=beab68482f929c59f9a2c896ad97c5779c341aeef602e8a36b4ccf219a8e9c40  # tested from SD
+UBOOT="$(dirname "$0")/../u-boot-rockchip-fn3.bin"
+UBOOT_SHA=b93cbd11ba1a285587105e0f53aa9bc5478c343b97bc562f1600f64b8738085b  # build 3, tested from SD and eMMC
 ROOT_START=32768               # 16 MiB, same layout as the SD card
 MNT=/mnt/emmc-root
 

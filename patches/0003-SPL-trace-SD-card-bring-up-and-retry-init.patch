@@ -1,0 +1,161 @@
+diff --git a/arch/arm/mach-rockchip/spl-boot-order.c b/arch/arm/mach-rockchip/spl-boot-order.c
+index a4d642ed..2f3f9f64 100644
+--- a/arch/arm/mach-rockchip/spl-boot-order.c
++++ b/arch/arm/mach-rockchip/spl-boot-order.c
+@@ -381,6 +381,10 @@ void spl_perform_arch_fixups(struct spl_image_info *spl_image)
+ 	fdt_setprop_string(blob, chosen, "u-boot,spl-load-errors",
+ 			   spl_err_count ? diag : "none");
+ 
++	if (IS_ENABLED(CONFIG_SPL_MMC) && mmc_spl_trace[0])
++		fdt_setprop_string(blob, chosen, "u-boot,spl-mmc-trace",
++				   mmc_spl_trace);
++
+ #if IS_ENABLED(CONFIG_ROCKCHIP_RK3568)
+ 	if (spl_sdmmc0_con_valid) {
+ 		snprintf(diag, sizeof(diag), "0x%x 0x%x",
+diff --git a/board/anbernic/rgxx3_rk3566/rgxx3-rk3566.c b/board/anbernic/rgxx3_rk3566/rgxx3-rk3566.c
+index 9d476cdb..9926c3eb 100644
+--- a/board/anbernic/rgxx3_rk3566/rgxx3-rk3566.c
++++ b/board/anbernic/rgxx3_rk3566/rgxx3-rk3566.c
+@@ -783,7 +783,8 @@ int ft_board_setup(void *blob, struct bd_info *bd)
+ 
+ 		static const char * const spl_props[] = {
+ 			"u-boot,spl-boot-device", "u-boot,spl-load-errors",
+-			"u-boot,spl-sdmmc0-con", "bootsource",
++			"u-boot,spl-sdmmc0-con", "u-boot,spl-mmc-trace",
++			"bootsource",
+ 		};
+ 		int i;
+ 
+diff --git a/common/spl/spl_mmc.c b/common/spl/spl_mmc.c
+index cc16709d..7f6149b8 100644
+--- a/common/spl/spl_mmc.c
++++ b/common/spl/spl_mmc.c
+@@ -13,6 +13,7 @@
+ #include <linux/compiler.h>
+ #include <errno.h>
+ #include <mmc.h>
++#include <linux/delay.h>
+ #include <image.h>
+ #include <imx_container.h>
+ 
+@@ -387,6 +388,15 @@ int spl_mmc_load(struct spl_image_info *spl_image,
+ 			return ret;
+ 
+ 		ret = mmc_init(mmc);
++		if (ret) {
++			int tries;
++
++			/* Some SD cards need a second go after a cold start. */
++			for (tries = 0; ret && tries < 2; tries++) {
++				mdelay(100);
++				ret = mmc_init(mmc);
++			}
++		}
+ 		if (ret) {
+ 			mmc = NULL;
+ 			printf("spl: mmc init failed with error: %d\n", ret);
+diff --git a/drivers/mmc/mmc.c b/drivers/mmc/mmc.c
+index 670e92ee..495404b6 100644
+--- a/drivers/mmc/mmc.c
++++ b/drivers/mmc/mmc.c
+@@ -662,6 +662,21 @@ static bool mmc_sd_card_using_v18(struct mmc *mmc)
+ }
+ #endif
+ 
++#if IS_ENABLED(CONFIG_XPL_BUILD)
++/* Short trace of SD/MMC card bring-up in SPL, exported to /chosen. */
++char mmc_spl_trace[256];
++
++#define mmc_spl_tracef(...) do {					\
++	size_t _l = strlen(mmc_spl_trace);				\
++									\
++	if (_l < sizeof(mmc_spl_trace) - 1)				\
++		snprintf(mmc_spl_trace + _l,				\
++			 sizeof(mmc_spl_trace) - _l, __VA_ARGS__);	\
++} while (0)
++#else
++#define mmc_spl_tracef(...) do { } while (0)
++#endif
++
+ static int sd_send_op_cond(struct mmc *mmc, bool uhs_en)
+ {
+ 	int timeout = 1000;
+@@ -675,8 +690,10 @@ static int sd_send_op_cond(struct mmc *mmc, bool uhs_en)
+ 
+ 		err = mmc_send_cmd(mmc, &cmd, NULL);
+ 
+-		if (err)
++		if (err) {
++			mmc_spl_tracef(" c55=%d@%d", err, 1000 - timeout);
+ 			return err;
++		}
+ 
+ 		cmd.cmdidx = SD_CMD_APP_SEND_OP_COND;
+ 		cmd.resp_type = MMC_RSP_R3;
+@@ -699,14 +716,21 @@ static int sd_send_op_cond(struct mmc *mmc, bool uhs_en)
+ 
+ 		err = mmc_send_cmd(mmc, &cmd, NULL);
+ 
+-		if (err)
++		if (err) {
++			mmc_spl_tracef(" a41=%d@%d", err, 1000 - timeout);
+ 			return err;
++		}
+ 
+-		if (cmd.response[0] & OCR_BUSY)
++		if (cmd.response[0] & OCR_BUSY) {
++			mmc_spl_tracef(" rdy@%d ocr=%x", 1000 - timeout,
++				       cmd.response[0]);
+ 			break;
++		}
+ 
+-		if (timeout-- <= 0)
++		if (timeout-- <= 0) {
++			mmc_spl_tracef(" busy ocr=%x", cmd.response[0]);
+ 			return -EOPNOTSUPP;
++		}
+ 
+ 		udelay(1000);
+ 	}
+@@ -3016,14 +3040,17 @@ retry:
+ 	/* Reset the Card */
+ 	err = mmc_go_idle(mmc);
+ 
+-	if (err)
++	if (err) {
++		mmc_spl_tracef(" [%s] cmd0=%d", mmc->cfg->name, err);
+ 		return err;
++	}
+ 
+ 	/* The internal partition reset to user partition(0) at every CMD0 */
+ 	mmc_get_blk_desc(mmc)->hwpart = 0;
+ 
+ 	/* Test for SD version 2 */
+ 	err = mmc_send_if_cond(mmc);
++	mmc_spl_tracef(" [%s] cmd8=%d v=%x", mmc->cfg->name, err, mmc->version);
+ 
+ 	/* Now try to get the SD card's operating condition */
+ 	err = sd_send_op_cond(mmc, uhs_en);
+@@ -3036,6 +3063,7 @@ retry:
+ 	/* If the command timed out, we check for an MMC card */
+ 	if (err == -ETIMEDOUT) {
+ 		err = mmc_send_op_cond(mmc);
++		mmc_spl_tracef(" cmd1=%d", err);
+ 
+ 		if (err) {
+ #if !defined(CONFIG_XPL_BUILD) || defined(CONFIG_SPL_LIBCOMMON_SUPPORT)
+diff --git a/include/mmc.h b/include/mmc.h
+index 4bda44ea..edfa3989 100644
+--- a/include/mmc.h
++++ b/include/mmc.h
+@@ -1066,4 +1066,9 @@ static inline enum dma_data_direction mmc_get_dma_dir(struct mmc_data *data)
+ 	return data->flags & MMC_DATA_WRITE ? DMA_TO_DEVICE : DMA_FROM_DEVICE;
+ }
+ 
++#if IS_ENABLED(CONFIG_XPL_BUILD)
++/* SPL-only trace of card bring-up, see drivers/mmc/mmc.c */
++extern char mmc_spl_trace[256];
++#endif
++
+ #endif /* _MMC_H_ */
